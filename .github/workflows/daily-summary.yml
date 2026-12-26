@@ -1,0 +1,81 @@
+name: Daily Horizon Summary
+
+on:
+  schedule:
+    # GitHub scheduled workflows use UTC. 00:00 UTC is 08:00 Asia/Shanghai.
+    - cron: '0 0 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: daily-horizon-summary
+  cancel-in-progress: false
+
+jobs:
+  daily-summary:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up uv and select Python
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.10"
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: Install dependencies (including OpenBB)
+        run: uv sync --locked --extra openbb
+
+      - name: Restore Horizon history cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            data/summaries
+            data/seen.json
+          key: horizon-history-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            horizon-history-
+
+      - name: Prepare GitHub Actions config
+        run: |
+          mkdir -p data/summaries
+          cp data/config.github.json data/config.json
+
+      - name: Run Horizon
+        env:
+          GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+          APIFY_TOKEN: ${{ secrets.APIFY_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: uv run --locked --extra openbb horizon --hours 24
+
+      - name: Save Horizon history cache
+        if: ${{ !cancelled() }}
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            data/summaries
+            data/seen.json
+          key: horizon-history-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Get current date
+        id: date
+        if: ${{ !cancelled() }}
+        run: echo "date=$(TZ=Asia/Shanghai date +'%Y-%m-%d')" >> "$GITHUB_OUTPUT"
+
+      - name: Upload summary artifacts
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: horizon-summary-${{ steps.date.outputs.date }}-${{ github.run_number }}
+          path: data/summaries/*.md
+          if-no-files-found: warn
+          retention-days: 90
